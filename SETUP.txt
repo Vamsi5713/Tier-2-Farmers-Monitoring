@@ -1,0 +1,79 @@
+TIER-2 FARMER ID MONITORING | VERSION 3 | GOOGLE SHEETS BACKEND
+
+WHAT IS INCLUDED
+  Code.gs              Google Apps Script backend
+  Index.html           Dashboard, uploads, RSK feedback and reports
+  GitHub_index.html    Optional GitHub Pages entry point / redirect
+  No farmer records or contacts are bundled. Your original files are unchanged.
+
+ONE-TIME SETUP
+1. Open https://sheets.new in your Google account. Rename the new, empty
+   spreadsheet to Tier-2 Farmer Monitoring Database. Keep the Sheet private.
+2. Extensions > Apps Script. Replace the existing Code.gs contents with Code.gs
+   from this package. Click the + beside Files > HTML, name it Index, and paste
+   the included Index.html contents. Save both files.
+3. In the editor, select setup_ and click Run. Approve Google permissions.
+   This creates the required database tabs. Use a NEW blank spreadsheet only.
+   If setup_ is not listed, temporarily add function initialize(){return setup_()}
+   to Code.gs, run initialize in the editor, then REMOVE initialize before deploying.
+4. Deploy > New deployment > Web app. Execute as: Me. Choose the narrowest
+   available access setting that includes your intended testers (e.g. your
+   organization or trusted Google-account access). Do NOT publicly deploy
+   actual farmer personal data with unverified mobile-number-only login.
+   Copy the web app URL ending /exec. The Apps Script URL serves the actual UI.
+5. Open the /exec URL. The overview starts empty, without app login.
+   Login with Super Admin mobile 9515851214. No app password is configured.
+6. Upload RSK Contacts.xlsx. Then upload the farmer CSV/TSV: select it,
+   Preview import, wait for the batches, review the counts, Confirm import.
+   Upload progress appears on screen. A 108k-row import is a large operation.
+7. Open the same /exec URL in a second authorized browser/device. Refresh the
+   public overview. Check that the records are present without uploading again.
+   Login with an RSK contact and test feedback on a designated test record.
+8. Optional GitHub link: rename GitHub_index.html to index.html, replace
+   PASTE_DEPLOYED_EXEC_URL_HERE with the /exec URL, and publish ONLY that launcher
+   to GitHub Pages. Do not commit CSV, contacts, or Code.gs to a public repository.
+   GitHub redirects to Apps Script to avoid cross-origin API restrictions.
+
+VERSION UPDATES
+  Keep the SAME spreadsheet and SAME Apps Script project. Replace Code.gs and
+  Index.html in that project. Deploy > Manage deployments > Edit > New version
+  > Deploy. This preserves the existing /exec URL and database.
+  Do not create a new spreadsheet or change DB_ID. Do not re-run setup unless
+  initializing a new database schema. V2 local browser data is not migrated:
+  upload the original farmer and contact files once to initialize V3.
+
+DATABASE TABS
+  Farmer_Master: all 14 source fields, plus matching key.
+  RSK_Contacts: registered mobile and area mapping.
+  Farmer_Feedback: latest feedback per matching key.
+  Feedback_History: append-only feedback events.
+  Overview_Areas / Area_Index: aggregate counts and indexed area ranges.
+  Upload_History / Activity_Log: imports, page visits, login and feedback events.
+  Stage_*: temporary batches until import confirmation; cancel failed imports.
+  Backup_*: prior master/contact snapshot retained after each confirmed import.
+
+IMPORT / MATCHING RULES
+  Existing records are matched by district, mandal, village and source farmer ID;
+  if missing ID, by name and mobile within that locality. Identical incoming keys
+  are rejected for review. Missing rows are retained. An ID change can create a
+  separate record: automatic reconciliation is intentionally not attempted without
+  a stable source identifier. Feedback is stored separately and is preserved for
+  exact matching keys. Village-to-RSK mapping is exact normalized name matching;
+  unmatched villages remain separate and must be reviewed. Report downloads are
+  CSV (Excel-compatible), not native .xlsx workbooks.
+
+PILOT LIMITATIONS
+  Mobile number alone is NOT identity verification. A person who knows an allowed
+  number can impersonate that user; activity records show the entered number,
+  not proof of the person's identity. Keep deployment access restricted. Public
+  overview RPC returns only aggregate data. Farmer details are returned only for
+  the area assigned to a logged-in number (or a selected area for admin).
+  No live Apps Script deployment or real Google Sheets load test was performed
+  during packaging. Apps Script and Google Sheets quotas apply; test with a small
+  sample before full 108,253 records or statewide rollout. Google Sheets has a
+  workbook cell limit; old Backup_* sheets consume capacity. Export old snapshots
+  privately before deleting unnecessary backups in Sheets. Keep feedback sheets.
+  The first overview after a large import rebuilds area summary and indexes.
+  Feedback trend uses current Completed records and their entered completion date,
+  rather than a historical snapshot series. Page visits are events, not unique
+  visitors. Public area filters and report downloads work without app login.

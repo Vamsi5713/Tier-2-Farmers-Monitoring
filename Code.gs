@@ -1,0 +1,102 @@
+const ADMIN='9515851214';
+const F=['d','m','v','id','name','phone','remarks','approval','bags','enrollment','sourceDate','tier','type','subType','key'];
+const C=['d','m','v','mobile','role'];
+const B=['key','status','id','date','remarks','mobile','time'];
+const A=['d','m','v','total','original','system','invalid','done','pending','approval','dates'];
+const I=['d','m','v','start','end'];
+const HEAD={Overview_Areas:A,Area_Index:I,Farmer_Master:F,RSK_Contacts:C,Farmer_Feedback:B,Feedback_History:B,Activity_Log:['time','mobile','action','details'],Upload_History:['time','mobile','type','count']};
+// Run once in a standalone Apps Script project, or a script bound to an empty sheet.
+function setup_(){let p=PropertiesService.getScriptProperties(), id=p.getProperty('DB_ID');let ss=id?SpreadsheetApp.openById(id):SpreadsheetApp.getActiveSpreadsheet()||SpreadsheetApp.create('Tier-2 Farmer Monitoring Database');p.setProperty('DB_ID',ss.getId());Object.keys(HEAD).forEach(n=>{let s=ss.getSheetByName(n)||ss.insertSheet(n);trimCols_(s,HEAD[n].length);if(!s.getLastRow()){s.getRange(1,1,1,HEAD[n].length).setValues([HEAD[n]]);s.setFrozenRows(1);}});p.setProperty('OVERVIEW_DIRTY','1');Logger.log(ss.getUrl());return ss.getUrl()}
+function doGet(){return HtmlService.createHtmlOutputFromFile('Index').setTitle('Tier-2 Farmer Monitoring');}
+function ss_(){let id=PropertiesService.getScriptProperties().getProperty('DB_ID');if(!id)throw Error('Run setup_ once in Apps Script');return SpreadsheetApp.openById(id)}
+function sheet_(n){let s=ss_().getSheetByName(n);if(!s)throw Error('Missing sheet '+n);return s}
+function read_(n,h){let s=sheet_(n),count=s.getLastRow()-1;if(count<1)return [];return s.getRange(2,1,count,h.length).getDisplayValues().map(a=>Object.fromEntries(h.map((k,i)=>[k,a[i]])))}
+function clean_(v){let s=String(v??'');return /^[=+\-@]/.test(s)?"'"+s:s}
+function trimCols_(s,n){let max=s.getMaxColumns();if(max>n)s.deleteColumns(n+1,max-n);else if(max<n)s.insertColumnsAfter(max,n-max)}
+function write_(s,h,rows,start){if(!rows.length)return;let end=start+rows.length-1;if(s.getMaxRows()<end)s.insertRowsAfter(s.getMaxRows(),end-s.getMaxRows());let r=s.getRange(start,1,rows.length,h.length);r.setNumberFormat('@');r.setValues(rows.map(o=>h.map(k=>clean_(o[k]))))}
+function append_(n,h,rows){let s=sheet_(n);write_(s,h,rows,s.getLastRow()+1)}
+function lock_(fn){let l=LockService.getScriptLock();l.waitLock(30000);try{return fn()}finally{l.releaseLock()}}
+function norm_(v){return String(v??'').trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')}
+function loc_(r){return [r.d,r.m,r.v].map(norm_).join('|')}
+function contacts_(){return read_('RSK_Contacts',C)}
+function auth_(token,admin){let t=CacheService.getScriptCache().get('session:'+String(token||''));if(!t)throw Error('Login expired; login again');let mobile=t, isAdmin=mobile===ADMIN, assigned=isAdmin?[]:contacts_().filter(c=>c.mobile===mobile&&!/^(mao|dao|ada)$/i.test(c.role));if(admin&&!isAdmin||!isAdmin&&!assigned.length)throw Error('Access denied');return {mobile,admin:isAdmin,assigned}}
+function loginMobile(mobile){mobile=String(mobile).trim();let admin=mobile===ADMIN,assigned=admin?[]:contacts_().filter(c=>c.mobile===mobile&&!/^(mao|dao|ada)$/i.test(c.role));if(!/^\d{10}$/.test(mobile)||!admin&&!assigned.length)throw Error('Number not in contact master');let token=Utilities.getUuid()+Utilities.getUuid();CacheService.getScriptCache().put('session:'+token,mobile,21600);lock_(()=>audit_(mobile,'login',''));return {token,mobile,admin,assigned}}
+function logoutMobile(token){CacheService.getScriptCache().remove('session:'+token)}
+function audit_(mobile,action,details){append_('Activity_Log',HEAD.Activity_Log,[{time:new Date().toISOString(),mobile,action,details}])}
+function feedback_(){return Object.fromEntries(read_('Farmer_Feedback',B).map(f=>[f.key,f]))}
+function replaceRows_(name,h,items){let s=sheet_(name),n=s.getLastRow()-1;if(n>0)s.getRange(2,1,n,h.length).clearContent();for(let i=0;i<items.length;i+=2000)write_(s,h,items.slice(i,i+2000),i+2)}
+function dirty_(){PropertiesService.getScriptProperties().setProperty('OVERVIEW_DIRTY','1')}
+function ready_(){if(PropertiesService.getScriptProperties().getProperty('OVERVIEW_DIRTY')!=='0')rebuildOverview_()}
+function rebuildOverview_(){let rows=read_('Farmer_Master',F),fb=feedback_(),cs=new Map(contacts_().map(c=>[loc_(c),c.v])),map=new Map(),blocks=[],prev='';for(let i=0;i<rows.length;i++){let r=rows[i],v=cs.get(loc_(r))||r.v,k=JSON.stringify([r.d,r.m,v]),raw=JSON.stringify([r.d,r.m,r.v]);if(raw!==prev){blocks.push({d:r.d,m:r.m,v:r.v,start:i+2,end:i+2});prev=raw}else blocks[blocks.length-1].end=i+2;if(!map.has(k))map.set(k,{d:r.d,m:r.m,v,total:0,original:0,system:0,invalid:0,done:0,pending:0,approval:{},dates:{}});let a=map.get(k),o=/original/i.test(r.remarks)&&!!r.id,sy=/system/i.test(r.remarks),f=fb[r.key],done=f?.status==='Completed';a.total++;a.original+=o;a.system+=sy;a.invalid+=!r.id||(!o&&!sy);a.done+=done;a.pending+=!o&&!done;let st=r.approval||'Missing';a.approval[st]=(a.approval[st]||0)+1;if(done&&f.date)a.dates[f.date]=(a.dates[f.date]||0)+1;}replaceRows_('Overview_Areas',A,[...map.values()].map(a=>({...a,approval:JSON.stringify(a.approval),dates:JSON.stringify(a.dates)})));replaceRows_('Area_Index',I,blocks);PropertiesService.getScriptProperties().setProperty('OVERVIEW_DIRTY','0')}
+function decodeArea_(a){for(let k of ['total','original','system','invalid','done','pending'])a[k]=Number(a[k]);a.approval=JSON.parse(a.approval||'{}');a.dates=JSON.parse(a.dates||'{}');return a}
+function overview(){return lock_(()=>{ready_();return {areas:read_('Overview_Areas',A).map(decodeArea_),loadedAt:PropertiesService.getScriptProperties().getProperty('LAST_IMPORT')||''}})}
+function findRow_(name,h,col,value){let s=sheet_(name),n=s.getLastRow()-1;if(n<1)return null;let hit=s.getRange(2,col,n,1).createTextFinder(value).matchEntireCell(true).matchCase(true).useRegularExpression(false).findNext();if(!hit)return null;let row=hit.getRow(),v=s.getRange(row,1,1,h.length).getDisplayValues()[0];return {row,item:Object.fromEntries(h.map((k,i)=>[k,v[i]]))}}
+function updateOverviewFeedback_(r,old,item){let p=PropertiesService.getScriptProperties();if(p.getProperty('OVERVIEW_DIRTY')!=='0')return;try{let cs=contacts_(),v=cs.find(c=>loc_(c)===loc_(r))?.v||r.v,s=sheet_('Overview_Areas'),n=s.getLastRow()-1;if(n<1){dirty_();return}let locations=s.getRange(2,1,n,3).getDisplayValues(),i=locations.findIndex(x=>x[0]===r.d&&x[1]===r.m&&x[2]===v);if(i<0){dirty_();return}let vals=s.getRange(i+2,1,1,A.length).getDisplayValues()[0],a=decodeArea_(Object.fromEntries(A.map((k,j)=>[k,vals[j]]))),before=old?.status==='Completed',after=item.status==='Completed',original=/original/i.test(r.remarks)&&!!r.id;a.done+=Number(after)-Number(before);if(!original)a.pending+=Number(before)-Number(after);if(before&&old.date){a.dates[old.date]=(a.dates[old.date]||0)-1;if(a.dates[old.date]<=0)delete a.dates[old.date]}if(after&&item.date)a.dates[item.date]=(a.dates[item.date]||0)+1;write_(s,A,[{...a,approval:JSON.stringify(a.approval),dates:JSON.stringify(a.dates)}],i+2)}catch(e){dirty_()}}
+function officerData(token,d,m,v){return lock_(()=>{let a=auth_(token,false);if(a.admin&&!d)return {rows:[],feedback:{},note:'Select a district or smaller area to load farmer details.'};ready_();let allowed=new Set(a.assigned.map(loc_)),blocks=read_('Area_Index',I).filter(r=>(a.admin||allowed.has(loc_(r)))&&(!d||r.d===d)&&(!m||r.m===m)&&(!v||norm_(r.v)===norm_(v))).map(r=>[Number(r.start),Number(r.end)]),count=blocks.reduce((n,b)=>n+b[1]-b[0]+1,0);if(count>15000)throw Error('Select a smaller area (maximum 15,000 records per request).');let merged=[];for(let b of blocks){let last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}let s=sheet_('Farmer_Master'),rows=[];for(let b of merged){let arr=s.getRange(b[0],1,b[1]-b[0]+1,F.length).getDisplayValues();for(let x of arr)rows.push(Object.fromEntries(F.map((k,i)=>[k,x[i]])))}let all=feedback_(),fb={};rows.forEach(r=>{if(all[r.key])fb[r.key]=all[r.key]});return {rows,feedback:fb}})}
+function saveOfficerFeedback(token,key,f){return lock_(()=>{let a=auth_(token,false),r=findRow_('Farmer_Master',F,F.indexOf('key')+1,key)?.item;if(!r||!a.admin&&!a.assigned.some(c=>loc_(c)===loc_(r)))throw Error('Record not in assigned area');if(!['Completed','Under Process','Unable to Complete'].includes(f.status))throw Error('Invalid status');if(f.status==='Completed'&&(!/^\d{11}$/.test(f.id)||!/^\d{4}-\d{2}-\d{2}$/.test(f.date)||f.date>Utilities.formatDate(new Date(),'Asia/Kolkata','yyyy-MM-dd')))throw Error('Enter valid 11 digit ID and completion date');let item={key,status:f.status,id:String(f.id||''),date:f.status==='Completed'?f.date:'',remarks:String(f.remarks||'').slice(0,2000),mobile:a.mobile,time:new Date().toISOString()};let s=sheet_('Farmer_Feedback'),found=findRow_('Farmer_Feedback',B,1,key);write_(s,B,[item],found?found.row:s.getLastRow()+1);append_('Feedback_History',B,[item]);updateOverviewFeedback_(r,found?.item,item);audit_(a.mobile,'feedback',key);return item})}
+function beginImport(token,type){let a=auth_(token,true);if(!['farmers','contacts'].includes(type))throw Error('Invalid type');let id=Utilities.getUuid().replace(/-/g,''),s=ss_().insertSheet('Stage_'+id),h=type==='farmers'?F:C;trimCols_(s,h.length);s.getRange(1,1,1,h.length).setValues([h]);PropertiesService.getScriptProperties().setProperty('stage:'+id,JSON.stringify({type,mobile:a.mobile}));return id}
+function stage_(token,id){let a=auth_(token,true),p=PropertiesService.getScriptProperties().getProperty('stage:'+id);if(!p||JSON.parse(p).mobile!==a.mobile)throw Error('Invalid import session');return {a,type:JSON.parse(p).type,s:sheet_('Stage_'+id)}}
+function uploadChunk(token,id,offset,items){let t=stage_(token,id),h=t.type==='farmers'?F:C;if(!Array.isArray(items)||items.length>2000||offset<0||offset%1)throw Error('Invalid batch');write_(t.s,h,items,offset+2);return offset+items.length}
+function previewImportServer(token,id){let t=stage_(token,id),h=t.type==='farmers'?F:C,items=read_('Stage_'+id,h);if(!items.length)throw Error('Empty import');if(t.type==='contacts')return {incoming:items.length};let old=read_('Farmer_Master',F),m=new Map(old.map(r=>[r.key,r])),seen=new Set(),added=0,changed=0,dupes=0;for(let r of items){if(!r.d||!r.m||!r.v||!r.name||!r.key)throw Error('Missing required fields');if(seen.has(r.key))dupes++;seen.add(r.key);if(!m.has(r.key))added++;else if(JSON.stringify(m.get(r.key))!==JSON.stringify(r))changed++}if(dupes)throw Error(dupes+' duplicate keys; resolve source before import');return {incoming:items.length,added,changed,missing:old.filter(r=>!seen.has(r.key)).length}}
+function commitImportServer(token,id){return lock_(()=>{let t=stage_(token,id),p=previewImportServer(token,id),h=t.type==='farmers'?F:C,name=t.type==='farmers'?'Farmer_Master':'RSK_Contacts',old=sheet_(name);if(t.type==='farmers'){let seen=new Set(read_('Stage_'+id,F).map(r=>r.key)),missing=read_(name,F).filter(r=>!seen.has(r.key));for(let i=0;i<missing.length;i+=2000)write_(t.s,h,missing.slice(i,i+2000),t.s.getLastRow()+1)}else{let c=read_('Stage_'+id,C);if(c.some(x=>!x.d||!x.m||!x.v||!/^\d{10}$/.test(x.mobile)))throw Error('Invalid contact rows')};dirty_();let backup='Backup_'+name+'_'+Date.now();old.setName(backup);try{t.s.setName(name)}catch(e){old.setName(name);throw e}let count=t.s.getLastRow()-1;PropertiesService.getScriptProperties().deleteProperty('stage:'+id);if(t.type==='farmers')PropertiesService.getScriptProperties().setProperty('LAST_IMPORT',new Date().toISOString());append_('Upload_History',HEAD.Upload_History,[{time:new Date().toISOString(),mobile:t.a.mobile,type:t.type,count}]);audit_(t.a.mobile,'import',t.type+': '+count);return {count,backup}})}
+function cancelImport(token,id){let t=stage_(token,id);ss_().deleteSheet(t.s);PropertiesService.getScriptProperties().deleteProperty('stage:'+id)}
+function getActivity(token){auth_(token,true);return read_('Activity_Log',HEAD.Activity_Log)}
+function recordVisit(){lock_(()=>audit_('','visit','overview'))}
+function initializeDatabase() {
+  setup_();
+}
+function initializeDatabaseV2() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  PropertiesService.getScriptProperties()
+    .setProperty('DB_ID', ss.getId());
+
+  for (const name of Object.keys(HEAD)) {
+    console.log("Creating: " + name);
+
+    const sheet = ss.getSheetByName(name)
+      || ss.insertSheet(name);
+
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, HEAD[name].length)
+        .setValues([HEAD[name]]);
+
+      sheet.setFrozenRows(1);
+    }
+
+    console.log("Ready: " + name);
+  }
+
+  PropertiesService.getScriptProperties()
+    .setProperty('OVERVIEW_DIRTY', '1');
+
+  SpreadsheetApp.flush();
+  console.log("Database setup successful");
+}
+
+// V4: one compressed full-file request. Existing master remains untouched until confirm.
+function stageFullImport(token,type,payload,expected){
+  auth_(token,true);
+  if(!['farmers','contacts'].includes(type)||!Number.isInteger(expected)||expected<1||expected>300000)throw Error('Invalid import size or type');
+  const h=type==='farmers'?F:C;
+  const rows=JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(payload),'application/gzip')).getDataAsString('UTF-8'));
+  if(!Array.isArray(rows)||rows.length!==expected||rows.some(r=>!Array.isArray(r)||r.length!==h.length||r.some(v=>typeof v!=='string')))throw Error('Invalid file payload');
+  let preview={incoming:rows.length};
+  if(type==='farmers'){
+    const old=read_('Farmer_Master',F), map=new Map(old.map(r=>[r.key,r])),seen=new Set();let added=0,changed=0,dupes=0;
+    for(const r of rows){if(!r[0]||!r[1]||!r[2]||!r[4]||!r[14])throw Error('Missing required fields');if(seen.has(r[14]))dupes++;seen.add(r[14]);const prev=map.get(r[14]);if(!prev)added++;else if(h.some((k,i)=>String(prev[k]??'')!==r[i]))changed++;}
+    if(dupes)throw Error(dupes+' duplicate keys; resolve source before import');
+    preview={incoming:rows.length,added,changed,missing:old.filter(r=>!seen.has(r.key)).length};
+  }else if(rows.some(r=>!r[0]||!r[1]||!r[2]||!/^\d{10}$/.test(r[3])))throw Error('Invalid contact rows');
+  const id=beginImport(token,type);
+  try{
+    const t=stage_(token,id), sh=t.s, need=rows.length+1;
+    if(sh.getMaxRows()<need)sh.insertRowsAfter(sh.getMaxRows(),need-sh.getMaxRows());
+    sh.getRange(2,1,rows.length,h.length).setNumberFormat('@');
+    const batch=10000;
+    for(let i=0;i<rows.length;i+=batch){const part=rows.slice(i,i+batch).map(r=>r.map(clean_));sh.getRange(i+2,1,part.length,h.length).setValues(part);}
+    SpreadsheetApp.flush();
+    if(sh.getLastRow()!==need)throw Error('Staging row count mismatch');
+    return {id,preview};
+  }catch(e){try{cancelImport(token,id)}catch(_){}throw e;}
+}
