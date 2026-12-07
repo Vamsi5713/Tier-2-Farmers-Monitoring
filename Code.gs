@@ -102,3 +102,47 @@ function stageFullImport(token,type,payload,expected){
     return {id,preview};
   }catch(e){try{cancelImport(token,id)}catch(_){}throw e;}
 }
+// Farmer list for a field follow-up status. Without a token (public view) mobile numbers are masked (last 4 digits shown) server-side. status: 'none' (not yet updated) | 'Under Process' | 'Unable to Complete' | 'Not Original'
+// size=0 returns all matches (for CSV, max 60000). Login required; officers see only their assigned areas.
+function maskKeep_(v,keep){v=String(v||'');return v.length<=keep?'*'.repeat(v.length):'*'.repeat(v.length-keep)+v.slice(-keep)}
+function maskName_(v){return String(v||'').split(/\s+/).filter(Boolean).map(w=>w[0]+'*'.repeat(Math.min(w.length-1,5))).join(' ')}
+function maskText_(v){return String(v||'').replace(/\d{6,}/g,x=>maskKeep_(x,3))}
+function followFarmers(token,status,d,m,v,q,page,size){return lock_(()=>{
+  const pub=!token,a=pub?{admin:true,assigned:[]}:auth_(token,false);
+  if(!['none','Under Process','Unable to Complete','Not Original'].includes(status))throw Error('Invalid status');
+  ready_();
+  const allowed=new Set(a.assigned.map(loc_)),cs=new Map(contacts_().map(c=>[loc_(c),c.v]));
+  const blocks=read_('Area_Index',I).filter(r=>(a.admin||allowed.has(loc_(r)))&&(!d||r.d===d)&&(!m||r.m===m)).map(r=>[Number(r.start),Number(r.end)]);
+  const merged=[];for(const b of blocks){const last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}
+  const sh=sheet_('Farmer_Master'),fb=feedback_(),nq=norm_(q),nv=norm_(v),ok=['Under Process','Unable to Complete','Not Original'],out=[],cache=new Map();
+  for(const b of merged){
+    const arr=sh.getRange(b[0],1,b[1]-b[0]+1,F.length).getDisplayValues();
+    for(const x of arr){
+      if(['approved','autoapproved'].includes(norm_(x[7])))continue;
+      const f=fb[x[14]],st=f?f.status:'';
+      if(st==='Completed')continue;
+      if((ok.includes(st)?st:'none')!==status)continue;
+      const lk=x[0]+'|'+x[1]+'|'+x[2];let vv=cache.get(lk);
+      if(vv===undefined){vv=cs.get(loc_({d:x[0],m:x[1],v:x[2]}))||x[2];cache.set(lk,vv)}
+      if(nv&&norm_(vv)!==nv)continue;
+      if(nq&&!norm_(x[4]+x[3]+x[5]+vv).includes(nq))continue;
+      out.push(pub?{d:x[0],m:x[1],v:vv,name:x[4],id:x[3],phone:maskKeep_(x[5],4),approval:x[7],status:st||'Not updated',fid:f?f.id:'',remarks:f?f.remarks:'',time:f?f.time:'',by:maskKeep_(f?f.mobile:'',4)}
+        :{d:x[0],m:x[1],v:vv,name:x[4],id:x[3],phone:x[5],approval:x[7],status:st||'Not updated',fid:f?f.id:'',remarks:f?f.remarks:'',time:f?f.time:'',by:f?f.mobile:''});
+    }
+  }
+  const total=out.length,n=Number(size)||0,p=Math.max(0,Number(page)||0);
+  return {total,rows:n?out.slice(p*n,p*n+n):out.slice(0,60000)};
+})}
+
+// JSON API so Index.html can be hosted outside Apps Script (GitHub Pages etc.). Deploy as Web app: Execute as Me, Access: Anyone.
+function doPost(e){
+  const API={overview,loginMobile,logoutMobile,officerData,saveOfficerFeedback,followFarmers,getActivity,recordVisit,stageFullImport,commitImportServer,cancelImport};
+  let out;
+  try{
+    const req=JSON.parse(e.postData.contents);
+    if(!Object.prototype.hasOwnProperty.call(API,req.fn))throw Error('Unknown function');
+    const data=API[req.fn].apply(null,Array.isArray(req.args)?req.args:[]);
+    out={ok:true,data:data===undefined?null:data};
+  }catch(err){out={ok:false,error:String(err&&err.message||err)}}
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
