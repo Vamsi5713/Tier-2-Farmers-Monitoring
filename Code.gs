@@ -322,7 +322,7 @@ function diagStatus(){const m={};for(const f of read_('Farmer_Feedback',B)){cons
 // Run once from the editor if the dashboard stays empty: shows the real error (e.g. timeout) instead of a blank page.
 function diagRebuild(){const t=Date.now();rebuildOverview_();Logger.log('Overview rebuilt in '+(Date.now()-t)/1000+' s')}
 // Run from the editor when the workbook hits the cell limit. Do not run while an upload is in progress.
-// Deletes leftover Stage_ sheets and all but the newest backup of each master, and trims blank rows. Data rows are not touched.
-function freeSpace(){lock_(()=>{const ss=ss_(),size=()=>ss.getSheets().reduce((n,s)=>n+s.getMaxRows()*s.getMaxColumns(),0),report=t=>{Logger.log(t+': '+size()+' cells');ss.getSheets().forEach(s=>Logger.log('  '+s.getName()+' = '+s.getMaxRows()*s.getMaxColumns()))};
-report('Before');ss.getSheets().filter(s=>/^Stage_/.test(s.getName())).forEach(s=>{PropertiesService.getScriptProperties().deleteProperty('stage:'+s.getName().slice(6));ss.deleteSheet(s)});pruneBackups_(1);
-ss.getSheets().forEach(s=>{const keep=Math.max(s.getLastRow(),s.getFrozenRows()+1)+100,max=s.getMaxRows();if(max>keep)s.deleteRows(keep+1,max-keep)});SpreadsheetApp.flush();report('After')})}
+// Deletes leftover Stage_ sheets and all but the newest backup of each master, and trims blank rows. Also trims blank columns. Data is not touched.
+function freeSpace(){lock_(()=>{const ss=ss_(),size=()=>ss.getSheets().reduce((n,s)=>n+s.getMaxRows()*s.getMaxColumns(),0),report=t=>{Logger.log(t+': '+size()+' cells');ss.getSheets().forEach(s=>Logger.log('  '+s.getName()+' = '+s.getMaxRows()*s.getMaxColumns()+' cells ('+s.getMaxRows()+' rows x '+s.getMaxColumns()+' cols, data rows '+s.getLastRow()+')'))};
+Logger.log(ss.getUrl());report('Before');ss.getSheets().filter(s=>/^Stage_/.test(s.getName())).forEach(s=>{PropertiesService.getScriptProperties().deleteProperty('stage:'+s.getName().slice(6));ss.deleteSheet(s)});pruneBackups_(1);
+ss.getSheets().forEach(s=>{const keep=Math.max(s.getLastRow(),s.getFrozenRows()+1)+100,max=s.getMaxRows();if(max>keep)s.deleteRows(keep+1,max-keep);const used=Math.max(1,s.getLastColumn(),(HEAD[s.getName()]||[]).length),cols=s.getMaxColumns();if(cols>used)s.deleteColumns(used+1,cols-used)});SpreadsheetApp.flush();report('After')})}
