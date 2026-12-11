@@ -8,7 +8,7 @@ const HEAD={Overview_Areas:A,Area_Index:I,Farmer_Master:F,RSK_Contacts:C,Farmer_
 // Run once in a standalone Apps Script project, or a script bound to an empty sheet.
 function setup_(){let p=PropertiesService.getScriptProperties(), id=p.getProperty('DB_ID');let ss=id?SpreadsheetApp.openById(id):SpreadsheetApp.getActiveSpreadsheet()||SpreadsheetApp.create('Tier-2 Farmer Monitoring Database');p.setProperty('DB_ID',ss.getId());Object.keys(HEAD).forEach(n=>{let s=ss.getSheetByName(n)||ss.insertSheet(n);trimCols_(s,HEAD[n].length);if(!s.getLastRow()){s.getRange(1,1,1,HEAD[n].length).setValues([HEAD[n]]);s.setFrozenRows(1);}});p.setProperty('OVERVIEW_DIRTY','1');Logger.log(ss.getUrl());return ss.getUrl()}
 function doGet(){return HtmlService.createHtmlOutputFromFile('Index').setTitle('Tier-2 Farmer Monitoring');}
-function ss_(){let id=PropertiesService.getScriptProperties().getProperty('DB_ID');if(!id)throw Error('Run setup_ once in Apps Script');return SpreadsheetApp.openById(id)}
+function ss_(){if(SS_)return SS_;let id=PropertiesService.getScriptProperties().getProperty('DB_ID');if(!id)throw Error('Run setup_ once in Apps Script');return SS_=SpreadsheetApp.openById(id)}
 function sheet_(n){let s=ss_().getSheetByName(n);if(!s)throw Error('Missing sheet '+n);return s}
 function read_(n,h){let s=sheet_(n),count=s.getLastRow()-1;if(count<1)return [];return s.getRange(2,1,count,h.length).getDisplayValues().map(a=>Object.fromEntries(h.map((k,i)=>[k,a[i]])))}
 function clean_(v){let s=String(v??'');return /^[=+\-@]/.test(s)?"'"+s:s}
@@ -20,8 +20,13 @@ function norm_(v){return String(v??'').trim().toLowerCase().replace(/[^\p{L}\p{N
 function loc_(r){return [r.d,r.m,r.v].map(norm_).join('|')}
 function contacts_(){return read_('RSK_Contacts',C)}
 // ---- Speed layer: gzip+chunked CacheService (versioned) ----
-function ver_(){return PropertiesService.getScriptProperties().getProperty('DATAVER')||'0'}
-function bump_(){PropertiesService.getScriptProperties().setProperty('DATAVER',String(Date.now()))}
+let PROPS_=null,SS_=null;
+function prop_(k){if(!PROPS_)PROPS_=PropertiesService.getScriptProperties().getProperties();return PROPS_[k]||null}
+function setProp_(k,v){PropertiesService.getScriptProperties().setProperty(k,v);if(PROPS_)PROPS_[k]=v}
+function ver_(){return prop_('DATAVER')||'0'}
+function fbVer_(){return prop_('FBVER')||'0'}
+function stamp_(){return ver_()+':'+fbVer_()}
+function bump_(){setProp_('DATAVER',String(Date.now()))}
 function zb64_(o){return Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(o))).getBytes())}
 function unz_(b){return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(b),'application/gzip')).getDataAsString('UTF-8'))}
 function czPut_(key,b,ttl){const c=CacheService.getScriptCache(),n=Math.ceil(b.length/90000),m={};for(let i=0;i<n;i++)m[key+':'+i]=b.slice(i*90000,(i+1)*90000);m[key+':n']=String(n);c.putAll(m,ttl||21600)}
@@ -31,12 +36,14 @@ function cput_(key,o,ttl){czPut_(key,zb64_(o),ttl)}
 function areaIndex_(){const k='ai:'+ver_();let v=cget_(k);if(!v){v=read_('Area_Index',I);try{cput_(k,v)}catch(e){}}return v}
 function packRow_(a){const cut=Utilities.formatDate(new Date(Date.now()-45*864e5),'Asia/Kolkata','yyyy-MM-dd');return A.map(k=>{if(k==='dates'){const o={};for(const d in a.dates)if(d>=cut)o[d]=a.dates[d];return o}return a[k]})}
 function pack_(rows){return {keys:A,rows:rows.map(packRow_)}}
-function ovB64_(){let b=czGet_('ov19:'+ver_());if(b)return b;return lock_(()=>{b=czGet_('ov19:'+ver_());if(b)return b;ready_();b=zb64_(pack_(read_('Overview_Areas',A).map(decodeArea_)));try{czPut_('ov19:'+ver_(),b)}catch(e){}return b})}
+// Last good overview is kept separately so users never wait for a rebuild.
+function keepLast_(b){try{czPut_('ovlast',b);CacheService.getScriptCache().put('ovlast:stamp',stamp_(),21600)}catch(e){}}
+function ovB64_(){ready_();let b=czGet_('ov19:'+ver_());if(b)return b;const l=LockService.getScriptLock();if(!l.tryLock(3000)){const old=czGet_('ovlast');if(old)return old;l.waitLock(25000)}try{PROPS_=null;b=czGet_('ov19:'+ver_());if(b)return b;b=zb64_(pack_(read_('Overview_Areas',A).map(decodeArea_)));try{czPut_('ov19:'+ver_(),b)}catch(e){}keepLast_(b);return b}finally{l.releaseLock()}}
 function ovPack_(){return unz_(ovB64_())}
-function patchOv_(a){const k='ov19:'+ver_(),b=czGet_(k);if(!b)return;const pk=unz_(b),i=pk.rows.findIndex(r=>r[0]===a.d&&r[1]===a.m&&r[2]===a.v);if(i<0){bump_();return}pk.rows[i]=packRow_(a);try{czPut_(k,zb64_(pk))}catch(e){bump_()}}
-function warmCache(){ovB64_();areaIndex_()}
+function patchOv_(a){const k='ov19:'+ver_(),b=czGet_(k);if(!b)return;const pk=unz_(b),i=pk.rows.findIndex(r=>r[0]===a.d&&r[1]===a.m&&r[2]===a.v);if(i<0){bump_();return}pk.rows[i]=packRow_(a);try{const z=zb64_(pk);czPut_(k,z);keepLast_(z)}catch(e){bump_()}}
+function warmCache(){ovB64_();areaIndex_();contactsCached_()}
 // Run installWarmTrigger once: keeps the cache warm so nobody waits for Google Sheets.
-function installWarmTrigger(){ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='warmCache').forEach(t=>ScriptApp.deleteTrigger(t));ScriptApp.newTrigger('warmCache').timeBased().everyMinutes(10).create()}
+function installWarmTrigger(){ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='warmCache').forEach(t=>ScriptApp.deleteTrigger(t));ScriptApp.newTrigger('warmCache').timeBased().everyMinutes(5).create()}
 // MAO (mandal officer) contacts have no village: access covers every village of their mandal (district match tolerates 'Y.S.R.' vs 'Y.S.R. Kadapa'). DAO/ADA stay blocked.
 function sameDist_(a,b){a=norm_(a);b=norm_(b);return a===b||([a,b].every(x=>['ysr','ysrkadapa'].includes(x)))}
 // Resolve numbered RSK names against actual farmer villages in the same district and mandal.
@@ -48,9 +55,10 @@ function rskAreas_(c,areas){
   if(exact.length)return exact;
   return base&&base!==name?local.filter(r=>norm_(r.v)===base):[];
 }
-function assigned_(mobile){const k='asg:'+ver_()+':'+mobile,c=CacheService.getScriptCache(),h=c.get(k);if(h)try{return JSON.parse(h)}catch(e){}const r=assignedRaw_(mobile);try{c.put(k,JSON.stringify(r),1800)}catch(e){}return r}
+function contactsCached_(){const k='ct:'+ver_();let v=cget_(k);if(!v){v=contacts_();try{cput_(k,v)}catch(e){}}return v}
+function assigned_(mobile){return assignedRaw_(mobile)}
 function assignedRaw_(mobile){
-  const cs=contacts_().filter(c=>c.mobile===mobile&&!/^(dao|ada)$/i.test(c.role));
+  const cs=contactsCached_().filter(c=>c.mobile===mobile&&!/^(dao|ada)$/i.test(c.role));
   if(!cs.length)return [];
   const areas=areaIndex_(),out=new Map();
   for(const c of cs){
@@ -62,14 +70,22 @@ function assignedRaw_(mobile){
   }
   return [...out.values()];
 }
-function auth_(token,admin){let t=CacheService.getScriptCache().get('session:'+String(token||''));if(!t)throw Error('Login expired; login again');let mobile=t, isAdmin=mobile===ADMIN, assigned=isAdmin?[]:assigned_(mobile);if(admin&&!isAdmin||!isAdmin&&!assigned.length)throw Error('Access denied');return {mobile,admin:isAdmin,assigned}}
-function loginMobile(mobile){mobile=String(mobile).trim();let admin=mobile===ADMIN,assigned=admin?[]:assigned_(mobile);if(!/^\d{10}$/.test(mobile)||!admin&&!assigned.length)throw Error('Number not in contact master');let token=Utilities.getUuid()+Utilities.getUuid();CacheService.getScriptCache().put('session:'+token,mobile,21600);lock_(()=>audit_(mobile,'login',''));return {token,mobile,admin,assigned,workspace:workspace_(mobile)}}
-function logoutMobile(token){CacheService.getScriptCache().remove('session:'+token)}
-function audit_(mobile,action,details){append_('Activity_Log',HEAD.Activity_Log,[{time:new Date().toISOString(),mobile,action,details}])}
+function secret_(){let s=prop_('TOKEN_SECRET');if(s)return s;return lock_(()=>{PROPS_=null;let x=prop_('TOKEN_SECRET');if(!x){x=Utilities.getUuid()+Utilities.getUuid();setProp_('TOKEN_SECRET',x)}return x})}
+function sign_(t){return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(t,secret_()))}
+function newToken_(mobile){const t=mobile+'.'+(Date.now()+216e5);return t+'.'+sign_(t)}
+function session_(token){const p=String(token||'').split('.');return p.length===3&&Number(p[1])>Date.now()&&sign_(p[0]+'.'+p[1])===p[2]?p[0]:null}
+function auth_(token,admin){let mobile=session_(token);if(!mobile)throw Error('Login expired; login again');let isAdmin=mobile===ADMIN,assigned=isAdmin?[]:assigned_(mobile);if(admin&&!isAdmin||!isAdmin&&!assigned.length)throw Error('Access denied');return {mobile,admin:isAdmin,assigned}}
+function loginMobile(mobile){mobile=String(mobile).trim();if(!/^\d{10}$/.test(mobile))throw Error('Number not in contact master');let admin=mobile===ADMIN,assigned=admin?[]:assigned_(mobile);if(!admin&&!assigned.length)throw Error('Number not in contact master');let token=newToken_(mobile);audit_(mobile,'login','');return {token,mobile,admin,assigned,workspace:workspace_(mobile)}}
+function logoutMobile(token){}
+function audit_(mobile,action,details){try{sheet_('Activity_Log').appendRow([new Date().toISOString(),mobile,action,details].map(clean_))}catch(e){}}
 function feedback_(){return Object.fromEntries(read_('Farmer_Feedback',B).map(f=>[f.key,{...f,status:stat_(f.status)}]))}
+function feedbackCached_(){const k='fb:'+fbVer_();let v=cget_(k);if(!v){v=feedback_();try{cput_(k,v,1800)}catch(e){}}return v}
+function farmerBlock_(start,end){const k='fm:'+ver_()+':'+start+':'+end;let v=cget_(k);if(!v){v=sheet_('Farmer_Master').getRange(start,1,end-start+1,F.length).getDisplayValues();try{const z=zb64_(v);if(z.length<=450000)czPut_(k,z,1800)}catch(e){}}return v}
 function replaceRows_(name,h,items){let s=sheet_(name);trimCols_(s,h.length);s.getRange(1,1,1,h.length).setValues([h]);let n=s.getLastRow()-1;if(n>0)s.getRange(2,1,n,h.length).clearContent();for(let i=0;i<items.length;i+=2000)write_(s,h,items.slice(i,i+2000),i+2)}
-function dirty_(){PropertiesService.getScriptProperties().setProperty('OVERVIEW_DIRTY','1');bump_()}
-function ready_(){let p=PropertiesService.getScriptProperties();if(p.getProperty('OVERVIEW_DIRTY')!=='0'||p.getProperty('OVERVIEW_V')!=='29')rebuildOverview_()}
+function dirty_(){setProp_('OVERVIEW_DIRTY','1');bump_()}
+function fresh_(){return prop_('OVERVIEW_DIRTY')==='0'&&prop_('OVERVIEW_V')==='29'}
+// Lock only when a rebuild is really needed. Never call ready_ while already holding the lock.
+function ready_(){if(fresh_())return;lock_(()=>{PROPS_=null;if(!fresh_())rebuildOverview_()})}
 function cat_(s){let n=norm_(s);if(['approved','autoapproved'].includes(n))return 'approved';if(!n||n==='missing'||/notregistered/.test(n))return 'notreg';if(/reject|den/.test(n))return 'rejected';if(/pend|process|under|wait|review|verif/.test(n))return 'pending';return 'other'}
 function approved_(r){return ['approved','autoapproved'].includes(norm_(r.approval))}
 const NONOWNER='Non-Landowner';
@@ -87,13 +103,36 @@ function effLabel_(es){return es===INIT?'Farmer ID Initiated':es===NONOWNER?'Non
 function officialOriginal_(r){return !!r.id&&/original/i.test(r.remarks)&&!/\b(?:not|non)[ -]*original\b/i.test(r.remarks)}
 function reportedPending_(r){return !(officialOriginal_(r)&&['approved','pending','rejected'].includes(cat_(r.approval)))}
 function contrib_(r,f){let locked=approved_(r),ap=!locked&&cat_(r.approval)==='pending',es=locked||ap?'':eff_(f),ex=es===NONOWNER,init=es===INIT,dn=init&&hasId_(f),o=officialOriginal_(r)&&!ex,pending=!locked&&!ap&&!dn&&!ex,rp=reportedPending_(r),rj=cat_(r.approval)==='rejected'&&officialOriginal_(r),target=!locked&&!ap;return {original:+o,done:+dn,inprog:+ap,pending:+pending,process:+(pending&&init),unable:0,mistake:0,nonowner:+(ex||f?.status===NONOWNER),field_nonowner:+ex,nonowner_conflict:+(f?.status===NONOWNER&&(locked||ap)),reported_done:+(rp&&init),reported_excluded:+(rp&&ex),field_target:+target,field_updated:+(target&&!!es),rej_init:+(rj&&init),rej_nonowner:+(rj&&ex)}}
-function rebuildOverview_(){let rows=read_('Farmer_Master',F),fb=feedback_(),cs=new Map(contacts_().map(c=>[loc_(c),c.v])),map=new Map(),blocks=[],prev='';for(let i=0;i<rows.length;i++){let r=rows[i],v=r.v,k=JSON.stringify([r.d,r.m,v]),raw=JSON.stringify([r.d,r.m,r.v]);if(raw!==prev){blocks.push({d:r.d,m:r.m,v:r.v,start:i+2,end:i+2});prev=raw}else blocks[blocks.length-1].end=i+2;if(!map.has(k))map.set(k,{d:r.d,m:r.m,v,total:0,original:0,system:0,invalid:0,done:0,pending:0,process:0,unable:0,mistake:0,inprog:0,approval:{},dates:{},pendApp:{},orig_approved:0,orig_rejected:0,orig_pending:0,orig_other:0,sys_generated:0,sys_notreg:0,no_id_other:0,nonowner:0,reported_done:0,reported_excluded:0,field_target:0,field_updated:0,field_nonowner:0,nonowner_conflict:0,rej_init:0,rej_nonowner:0});let a=map.get(k),o0=officialOriginal_(r),f=fb[r.key],sy=/system/i.test(r.remarks),c=contrib_(r,f),done=!!(c.done||c.process);a.total++;if(o0){let cc=cat_(r.approval);a['orig_'+(cc==='notreg'?'other':cc)]++}else if(sy){a.sys_generated++;a.sys_notreg+=cat_(r.approval)==='notreg'}else a.no_id_other++;a.system+=sy;a.invalid+=!r.id||(!o0&&!sy);for(let key of ['original','done','inprog','pending','process','unable','mistake','nonowner','reported_done','reported_excluded','field_target','field_updated','field_nonowner','nonowner_conflict','rej_init','rej_nonowner'])a[key]+=c[key];let st=r.approval||'Missing';a.approval[st]=(a.approval[st]||0)+1;if(c.pending)a.pendApp[st]=(a.pendApp[st]||0)+1;if(done&&initDate_(f))a.dates[initDate_(f)]=(a.dates[initDate_(f)]||0)+1;}replaceRows_('Overview_Areas',A,[...map.values()].map(a=>({...a,approval:JSON.stringify(a.approval),dates:JSON.stringify(a.dates),pendApp:JSON.stringify(a.pendApp)})));replaceRows_('Area_Index',I,blocks);PropertiesService.getScriptProperties().setProperty('OVERVIEW_DIRTY','0');PropertiesService.getScriptProperties().setProperty('OVERVIEW_V','29');bump_()}
+function rebuildOverview_(){let rows=read_('Farmer_Master',F),fb=feedback_(),cs=new Map(contacts_().map(c=>[loc_(c),c.v])),map=new Map(),blocks=[],prev='';for(let i=0;i<rows.length;i++){let r=rows[i],v=r.v,k=JSON.stringify([r.d,r.m,v]),raw=JSON.stringify([r.d,r.m,r.v]);if(raw!==prev){blocks.push({d:r.d,m:r.m,v:r.v,start:i+2,end:i+2});prev=raw}else blocks[blocks.length-1].end=i+2;if(!map.has(k))map.set(k,{d:r.d,m:r.m,v,total:0,original:0,system:0,invalid:0,done:0,pending:0,process:0,unable:0,mistake:0,inprog:0,approval:{},dates:{},pendApp:{},orig_approved:0,orig_rejected:0,orig_pending:0,orig_other:0,sys_generated:0,sys_notreg:0,no_id_other:0,nonowner:0,reported_done:0,reported_excluded:0,field_target:0,field_updated:0,field_nonowner:0,nonowner_conflict:0,rej_init:0,rej_nonowner:0});let a=map.get(k),o0=officialOriginal_(r),f=fb[r.key],sy=/system/i.test(r.remarks),c=contrib_(r,f),done=!!(c.done||c.process);a.total++;if(o0){let cc=cat_(r.approval);a['orig_'+(cc==='notreg'?'other':cc)]++}else if(sy){a.sys_generated++;a.sys_notreg+=cat_(r.approval)==='notreg'}else a.no_id_other++;a.system+=sy;a.invalid+=!r.id||(!o0&&!sy);for(let key of ['original','done','inprog','pending','process','unable','mistake','nonowner','reported_done','reported_excluded','field_target','field_updated','field_nonowner','nonowner_conflict','rej_init','rej_nonowner'])a[key]+=c[key];let st=r.approval||'Missing';a.approval[st]=(a.approval[st]||0)+1;if(c.pending)a.pendApp[st]=(a.pendApp[st]||0)+1;if(done&&initDate_(f))a.dates[initDate_(f)]=(a.dates[initDate_(f)]||0)+1;}replaceRows_('Overview_Areas',A,[...map.values()].map(a=>({...a,approval:JSON.stringify(a.approval),dates:JSON.stringify(a.dates),pendApp:JSON.stringify(a.pendApp)})));replaceRows_('Area_Index',I,blocks);SpreadsheetApp.flush();bump_();setProp_('OVERVIEW_V','29');setProp_('OVERVIEW_DIRTY','0')}
 function decodeArea_(a){for(let k of ['total','original','system','invalid','done','pending','process','unable','mistake','inprog','orig_approved','orig_rejected','orig_pending','orig_other','sys_generated','sys_notreg','no_id_other','nonowner','reported_done','reported_excluded','field_target','field_updated','field_nonowner','nonowner_conflict','rej_init','rej_nonowner'])a[k]=Number(a[k]);a.approval=JSON.parse(a.approval||'{}');a.dates=JSON.parse(a.dates||'{}');a.pendApp=JSON.parse(a.pendApp||'{}');return a}
-function overview(token,plain){const a=token?auth_(token,false):null,allowed=a&&!a.admin?new Set(a.assigned.map(loc_)):null,meta={version:'Farmer List v19 · reporting · build 29',assigned:a?.assigned||[],loadedAt:PropertiesService.getScriptProperties().getProperty('LAST_IMPORT')||''};if(!allowed&&plain!==true){meta.z=ovB64_();return meta}const pk=ovPack_();meta.keys=pk.keys;meta.rows=allowed?pk.rows.filter(r=>allowed.has(loc_({d:r[0],m:r[1],v:r[2]}))):pk.rows;return meta}
+const VERSION='Farmer List v19 · reporting · build 31 (cached)';
+function overview(token,plain,known){
+ // While data is being rebuilt, answer from the last good copy instead of queueing every user behind the lock.
+ let last=null,lastStamp='';if(!fresh_()){last=czGet_('ovlast');if(last)lastStamp=CacheService.getScriptCache().get('ovlast:stamp')||'';else ready_()}
+ const a=token?auth_(token,false):null,allowed=a&&!a.admin?new Set(a.assigned.map(loc_)):null,meta={version:VERSION,assigned:a?.assigned||[],loadedAt:prop_('LAST_IMPORT')||''};
+ meta.stamp=last?lastStamp:stamp_();if(last)meta.stale=true;
+ if(known&&known===meta.stamp){meta.unchanged=true;return meta}
+ if(!allowed&&plain!==true){meta.z=last||ovB64_();return meta}
+ const pk=last?unz_(last):ovPack_();meta.keys=pk.keys;meta.rows=allowed?pk.rows.filter(r=>allowed.has(loc_({d:r[0],m:r[1],v:r[2]}))):pk.rows;return meta}
+// ---- Public snapshot: village-level counts only (no farmer names or numbers), served by GitHub Pages instead of Apps Script ----
+// Script properties needed: GH_REPO (owner/repo), GH_TOKEN (fine-grained token, Contents read+write on that repo only). Optional: GH_BRANCH.
+function publishSnapshot(){
+ const repo=prop_('GH_REPO'),token=prop_('GH_TOKEN');if(!repo||!token)throw Error('Set GH_REPO and GH_TOKEN in Script properties');
+ ready_();PROPS_=null;const stamp=stamp_();if(prop_('SNAP_STAMP')===stamp){Logger.log('Snapshot already up to date');return}
+ const body={version:VERSION,loadedAt:prop_('LAST_IMPORT')||'',stamp:stamp,z:ovB64_()};
+ const url='https://api.github.com/repos/'+repo+'/contents/data/overview.json',branch=prop_('GH_BRANCH')||'main',headers={Authorization:'Bearer '+token,Accept:'application/vnd.github+json'};
+ const cur=UrlFetchApp.fetch(url+'?ref='+encodeURIComponent(branch),{headers:headers,muteHttpExceptions:true}),code=cur.getResponseCode();
+ if(code!==200&&code!==404)throw Error('GitHub read failed: '+code+' '+cur.getContentText().slice(0,200));
+ const payload={message:'Update dashboard snapshot',branch:branch,content:Utilities.base64Encode(JSON.stringify(body),Utilities.Charset.UTF_8)};
+ if(code===200)payload.sha=JSON.parse(cur.getContentText()).sha;
+ const res=UrlFetchApp.fetch(url,{method:'put',headers:headers,contentType:'application/json',payload:JSON.stringify(payload),muteHttpExceptions:true});
+ if(res.getResponseCode()>=300)throw Error('GitHub write failed: '+res.getResponseCode()+' '+res.getContentText().slice(0,200));
+ setProp_('SNAP_STAMP',stamp);Logger.log('Snapshot published')}
+function installSnapshotTrigger(){ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='publishSnapshot').forEach(t=>ScriptApp.deleteTrigger(t));ScriptApp.newTrigger('publishSnapshot').timeBased().everyMinutes(30).create()}
 function findRow_(name,h,col,value){let s=sheet_(name),n=s.getLastRow()-1;if(n<1)return null;let hit=s.getRange(2,col,n,1).createTextFinder(value).matchEntireCell(true).matchCase(true).useRegularExpression(false).findNext();if(!hit)return null;let row=hit.getRow(),v=s.getRange(row,1,1,h.length).getDisplayValues()[0];return {row,item:Object.fromEntries(h.map((k,i)=>[k,v[i]]))}}
-function updateOverviewFeedback_(r,old,item){let p=PropertiesService.getScriptProperties();if(p.getProperty('OVERVIEW_DIRTY')!=='0'||p.getProperty('OVERVIEW_V')!=='29')return;try{let cs=contacts_(),v=r.v,s=sheet_('Overview_Areas'),n=s.getLastRow()-1;if(n<1){dirty_();return}let locations=s.getRange(2,1,n,3).getDisplayValues(),i=locations.findIndex(x=>x[0]===r.d&&x[1]===r.m&&x[2]===v);if(i<0){dirty_();return}let vals=s.getRange(i+2,1,1,A.length).getDisplayValues()[0],a=decodeArea_(Object.fromEntries(A.map((k,j)=>[k,vals[j]]))),c0=contrib_(r,old),c1=contrib_(r,item),before=!!(c0.done||c0.process),after=!!(c1.done||c1.process),od=initDate_(old),nd=initDate_(item);for(let k of ['original','done','pending','process','unable','mistake','nonowner','reported_done','reported_excluded','field_target','field_updated','field_nonowner','nonowner_conflict','rej_init','rej_nonowner'])a[k]+=c1[k]-c0[k];let pk=r.approval||'Missing';a.pendApp[pk]=(a.pendApp[pk]||0)+c1.pending-c0.pending;if(a.pendApp[pk]<=0)delete a.pendApp[pk];if(before&&od){a.dates[od]=(a.dates[od]||0)-1;if(a.dates[od]<=0)delete a.dates[od]}if(after&&nd)a.dates[nd]=(a.dates[nd]||0)+1;write_(s,A,[{...a,approval:JSON.stringify(a.approval),dates:JSON.stringify(a.dates),pendApp:JSON.stringify(a.pendApp)}],i+2);patchOv_(a)}catch(e){dirty_()}}
-function officerData(token,d,m,v){return lock_(()=>{ready_();const pub=!token,a=pub?{admin:true,assigned:[]}:auth_(token,false);if(!d||!m)return {rows:[],feedback:{},note:'Select District and Mandal to view farmers; select Village to narrow the list.'};let allowed=new Set(a.assigned.map(loc_)),blocks=areaIndex_().filter(r=>(a.admin||allowed.has(loc_(r)))&&sameDist_(r.d,d)&&norm_(r.m)===norm_(m)&&(!v||norm_(r.v)===norm_(v))).map(r=>[Number(r.start),Number(r.end)]),count=blocks.reduce((n,b)=>n+b[1]-b[0]+1,0);if(count>15000)return {rows:[],feedback:{},note:'Select a village to view this large mandal.'};let merged=[];for(let b of blocks){let last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}let sh=sheet_('Farmer_Master'),rows=[],all=feedback_(),fb={};for(let b of merged){for(let x of sh.getRange(b[0],1,b[1]-b[0]+1,F.length).getDisplayValues()){let r=Object.fromEntries(F.map((k,i)=>[k,x[i]])),f=all[r.key];if(!sameDist_(r.d,d)||norm_(r.m)!==norm_(m)||(v&&norm_(r.v)!==norm_(v))||(!a.admin&&!allowed.has(loc_(r))))continue;if(pub){let key='public:'+rows.length;rows.push({d:r.d,m:r.m,v:r.v,name:r.name,id:r.id,approval:r.approval,key});if(f)fb[key]={status:f.status,remarks:maskText_(f.remarks)};}else{rows.push(r);if(f)fb[r.key]=f;}}}return {rows,feedback:fb}})}
-function saveOfficerFeedback(token,key,f){return lock_(()=>{let a=auth_(token,false),r=findRow_('Farmer_Master',F,F.indexOf('key')+1,key)?.item;if(!r||!a.admin&&!a.assigned.some(c=>loc_(c)===loc_(r)))throw Error('Record not in assigned area');if(approved_(r))throw Error('Already approved in source data; no field update required.');if(cat_(r.approval)==='pending')throw Error('Approval already in process; no field update required.');if(![INIT,NONOWNER].includes(f.status))throw Error('Select a feedback status');if(f.status===NONOWNER&&!String(f.remarks||'').trim())throw Error('Please add a remark for Non-Land Owner Farmer');let fid=f.status===INIT?String(f.id||'').trim():'';if(fid&&!/^\d{11}$/.test(fid))throw Error('Enter a valid 11 digit Farmer ID');let item={key,status:f.status,id:fid,date:fid&&/^\d{4}-\d{2}-\d{2}$/.test(f.date||'')?f.date:'',remarks:String(f.remarks||'').slice(0,2000),mobile:a.mobile,time:new Date().toISOString()};let s=sheet_('Farmer_Feedback'),found=findRow_('Farmer_Feedback',B,1,key);write_(s,B,[item],found?found.row:s.getLastRow()+1);append_('Feedback_History',B,[item]);updateOverviewFeedback_(r,found?.item,item);audit_(a.mobile,'feedback',key);return item})}
+function updateOverviewFeedback_(r,old,item){let p=PropertiesService.getScriptProperties();if(p.getProperty('OVERVIEW_DIRTY')!=='0'||p.getProperty('OVERVIEW_V')!=='29')return;try{let v=r.v,s=sheet_('Overview_Areas'),n=s.getLastRow()-1;if(n<1){dirty_();return}let locations=s.getRange(2,1,n,3).getDisplayValues(),i=locations.findIndex(x=>x[0]===r.d&&x[1]===r.m&&x[2]===v);if(i<0){dirty_();return}let vals=s.getRange(i+2,1,1,A.length).getDisplayValues()[0],a=decodeArea_(Object.fromEntries(A.map((k,j)=>[k,vals[j]]))),c0=contrib_(r,old),c1=contrib_(r,item),before=!!(c0.done||c0.process),after=!!(c1.done||c1.process),od=initDate_(old),nd=initDate_(item);for(let k of ['original','done','pending','process','unable','mistake','nonowner','reported_done','reported_excluded','field_target','field_updated','field_nonowner','nonowner_conflict','rej_init','rej_nonowner'])a[k]+=c1[k]-c0[k];let pk=r.approval||'Missing';a.pendApp[pk]=(a.pendApp[pk]||0)+c1.pending-c0.pending;if(a.pendApp[pk]<=0)delete a.pendApp[pk];if(before&&od){a.dates[od]=(a.dates[od]||0)-1;if(a.dates[od]<=0)delete a.dates[od]}if(after&&nd)a.dates[nd]=(a.dates[nd]||0)+1;write_(s,A,[{...a,approval:JSON.stringify(a.approval),dates:JSON.stringify(a.dates),pendApp:JSON.stringify(a.pendApp)}],i+2);patchOv_(a)}catch(e){dirty_()}}
+function officerData(token,d,m,v){ready_();const pub=!token,a=pub?{admin:true,assigned:[]}:auth_(token,false);if(!d||!m)return {rows:[],feedback:{},note:'Select District and Mandal to view farmers; select Village to narrow the list.'};let allowed=new Set(a.assigned.map(loc_)),blocks=areaIndex_().filter(r=>(a.admin||allowed.has(loc_(r)))&&sameDist_(r.d,d)&&norm_(r.m)===norm_(m)&&(!v||norm_(r.v)===norm_(v))).map(r=>[Number(r.start),Number(r.end)]),count=blocks.reduce((n,b)=>n+b[1]-b[0]+1,0);if(count>15000)return {rows:[],feedback:{},note:'Select a village to view this large mandal.'};let merged=[];for(let b of blocks){let last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}let rows=[],all=feedbackCached_(),fb={};for(let b of merged){for(let x of farmerBlock_(b[0],b[1])){let r=Object.fromEntries(F.map((k,i)=>[k,x[i]])),f=all[r.key];if(!sameDist_(r.d,d)||norm_(r.m)!==norm_(m)||(v&&norm_(r.v)!==norm_(v))||(!a.admin&&!allowed.has(loc_(r))))continue;if(pub){let key='public:'+rows.length;rows.push({d:r.d,m:r.m,v:r.v,name:r.name,id:r.id,approval:r.approval,key});if(f)fb[key]={status:f.status,remarks:maskText_(f.remarks)};}else{rows.push(r);if(f)fb[r.key]=f;}}}return {rows,feedback:fb}}
+function saveOfficerFeedback(token,key,f){ready_();let a=auth_(token,false),r=findRow_('Farmer_Master',F,F.indexOf('key')+1,key)?.item;if(!r||!a.admin&&!a.assigned.some(c=>loc_(c)===loc_(r)))throw Error('Record not in assigned area');return lock_(()=>{PROPS_=null;r=findRow_('Farmer_Master',F,F.indexOf('key')+1,key)?.item;if(!r)throw Error('Record changed; reload the list');if(approved_(r))throw Error('Already approved in source data; no field update required.');if(cat_(r.approval)==='pending')throw Error('Approval already in process; no field update required.');if(![INIT,NONOWNER].includes(f.status))throw Error('Select a feedback status');if(f.status===NONOWNER&&!String(f.remarks||'').trim())throw Error('Please add a remark for Non-Land Owner Farmer');let fid=f.status===INIT?String(f.id||'').trim():'';if(fid&&!/^\d{11}$/.test(fid))throw Error('Enter a valid 11 digit Farmer ID');let item={key,status:f.status,id:fid,date:fid&&/^\d{4}-\d{2}-\d{2}$/.test(f.date||'')?f.date:'',remarks:String(f.remarks||'').slice(0,2000),mobile:a.mobile,time:new Date().toISOString()};let s=sheet_('Farmer_Feedback'),found=findRow_('Farmer_Feedback',B,1,key);write_(s,B,[item],found?found.row:s.getLastRow()+1);append_('Feedback_History',B,[item]);updateOverviewFeedback_(r,found?.item,item);SpreadsheetApp.flush();setProp_('FBVER',String(Date.now()));audit_(a.mobile,'feedback',key);return item})}
 // Abandoned previews leave Stage_* sheets and every import leaves a Backup_* sheet; Google Sheets stops at 10 million cells, which would break a later 15-day upload.
 function dropStages_(){const ss=ss_(),p=PropertiesService.getScriptProperties();ss.getSheets().forEach(s=>{const n=s.getName();if(!/^Stage_/.test(n))return;let v=p.getProperty('stage:'+n.slice(6)),t=0;try{t=JSON.parse(v||'{}').t||0}catch(e){}if(!v||Date.now()-t>72e5){try{ss.deleteSheet(s)}catch(e){}p.deleteProperty('stage:'+n.slice(6))}})}
 function pruneBackups_(keep){const ss=ss_(),g={};ss.getSheets().forEach(s=>{const m=/^(Backup_.+)_(\d+)$/.exec(s.getName());if(m)(g[m[1]]=g[m[1]]||[]).push({s,t:Number(m[2])})});for(const k in g){g[k].sort((a,b)=>b.t-a.t);g[k].slice(keep).forEach(x=>{try{ss.deleteSheet(x.s)}catch(e){}})}const cells=()=>ss.getSheets().reduce((n,s)=>n+s.getMaxRows()*s.getMaxColumns(),0);if(cells()>8e6)for(const k in g)g[k].slice(1,keep).forEach(x=>{try{ss.deleteSheet(x.s)}catch(e){}})}
@@ -132,7 +171,7 @@ let snap=null;if(t.type==='farmers'){const before=read_(name,F),merge=mergeFarme
 let n=t.s.getLastRow()-1;if(n)t.s.getRange(2,1,n,h.length).clearContent();for(let i=0;i<items.length;i+=10000)write_(t.s,h,items.slice(i,i+10000),i+2);SpreadsheetApp.flush();if(t.s.getLastRow()!==items.length+1)throw Error('Merged row count mismatch');dirty_();let backup='Backup_'+name+'_'+Date.now();old.setName(backup);try{t.s.setName(name)}catch(e){old.setName(name);throw e}let count=items.length;let reportWarning='';if(snap){try{activateReport_(snap)}catch(e){reportWarning='Import saved, report snapshot not activated: '+e.message;}}PropertiesService.getScriptProperties().deleteProperty('stage:'+id);try{pruneBackups_(2)}catch(e){}if(t.type==='farmers')PropertiesService.getScriptProperties().setProperty('LAST_IMPORT',new Date().toISOString());append_('Upload_History',HEAD.Upload_History,[{time:new Date().toISOString(),mobile:t.a.mobile,type:t.type,count}]);audit_(t.a.mobile,'import',t.type+': '+count);return {count,backup,reportWarning}})}
 function cancelImport(token,id){let t=stage_(token,id);ss_().deleteSheet(t.s);PropertiesService.getScriptProperties().deleteProperty('stage:'+id)}
 function getActivity(token){auth_(token,true);return read_('Activity_Log',HEAD.Activity_Log)}
-function recordVisit(){const l=LockService.getScriptLock();if(!l.tryLock(3000))return;try{audit_('','visit','overview')}finally{l.releaseLock()}}
+function recordVisit(){}
 function initializeDatabase() {
   setup_();
 }
@@ -196,15 +235,16 @@ function stageFullImport(token,type,payload,expected,category){
 function maskKeep_(v,keep){v=String(v||'');return v.length<=keep?'*'.repeat(v.length):'*'.repeat(v.length-keep)+v.slice(-keep)}
 function maskName_(v){return String(v||'').split(/\s+/).filter(Boolean).map(w=>w[0]+'*'.repeat(Math.min(w.length-1,5))).join(' ')}
 function maskText_(v){return String(v||'').replace(/\d{6,}/g,x=>maskKeep_(x,3))}
-function followFarmers(token,status,d,m,v,q,page,size,sel,sk,sd){return lock_(()=>{
+function followFarmers(token,status,d,m,v,q,page,size,sel,sk,sd){
+  ready_();
+  let ck='';if(!token&&Number(size)){ck='ff:'+Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify([stamp_(),status,d,m,v,q,page,size,sel,sk,sd]),Utilities.Charset.UTF_8));const hit=cget_(ck);if(hit)return hit}
   const pub=!token,a=pub?{admin:true,assigned:[]}:auth_(token,false);
   if(!['none',INIT,NONOWNER,'updated','netpending','nonownerall','rejected'].includes(status))throw Error('Invalid status');
   const SEL=Array.isArray(sel)?sel.slice(0,500).filter(s=>Array.isArray(s)&&s.length>=2).map(s=>[String(s[0]),String(s[1]),String(s[2]||'')]):[],selOk=(dd,mm,vv)=>!SEL.length||SEL.some(s=>dd===s[0]&&mm===s[1]&&(!s[2]||norm_(vv)===norm_(s[2])));
-  ready_();
   const allowed=new Set(a.assigned.map(loc_));
   const blocks=areaIndex_().filter(r=>(a.admin||allowed.has(loc_(r)))&&(!d||r.d===d)&&(!m||r.m===m)&&selOk(r.d,r.m,r.v)).map(r=>[Number(r.start),Number(r.end)]);
   const merged=[];for(const b of blocks){const last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}
-  const sh=sheet_('Farmer_Master'),fb=feedback_(),nq=norm_(q),nv=norm_(v),out=[],cache=new Map();
+  const sh=sheet_('Farmer_Master'),fb=feedbackCached_(),nq=norm_(q),nv=norm_(v),out=[],cache=new Map();
   for(const b of merged){
     const arr=sh.getRange(b[0],1,b[1]-b[0]+1,F.length).getDisplayValues();
     for(const x of arr){
@@ -223,10 +263,10 @@ function followFarmers(token,status,d,m,v,q,page,size,sel,sk,sd){return lock_(()
   const SK=['d','m','v','name','id','phone','approval','status','fid','remarks','time'];
   if(SK.includes(sk)){const dir=Number(sd)<0?-1:1;out.sort((p,r2)=>String(p[sk]??'').localeCompare(String(r2[sk]??''),undefined,{numeric:true,sensitivity:'base'})*dir)}
   const total=out.length,n=Number(size)||0,p=Math.max(0,Number(page)||0);
-  if(!n&&total>60000)throw Error('Select a smaller area (maximum 60,000 records per download).');return {total,rows:n?out.slice(p*n,p*n+n):out};
-})}
+  if(!n&&total>60000)throw Error('Select a smaller area (maximum 60,000 records per download).');const res={total,rows:n?out.slice(p*n,p*n+n):out};if(ck)try{cput_(ck,res,300)}catch(e){}return res;
+}
 
-function exportFarmers(token,d,m,v,sel){return lock_(()=>{
+function exportFarmers(token,d,m,v,sel){
   const pub=!token,a=pub?{admin:true,assigned:[]}:auth_(token,false);
   const SEL=Array.isArray(sel)?sel.slice(0,500).filter(s=>Array.isArray(s)&&s.length>=2).map(s=>[String(s[0]),String(s[1]),String(s[2]||'')]):[],selOk=(dd,mm,vv)=>!SEL.length||SEL.some(s=>dd===s[0]&&mm===s[1]&&(!s[2]||norm_(vv)===norm_(s[2])));
   ready_();
@@ -234,13 +274,13 @@ function exportFarmers(token,d,m,v,sel){return lock_(()=>{
   const blocks=areaIndex_().filter(r=>(a.admin||allowed.has(loc_(r)))&&(!d||r.d===d)&&(!m||r.m===m)&&selOk(r.d,r.m,r.v)&&(!nv||norm_(r.v)===nv)).map(r=>[Number(r.start),Number(r.end)]);
   if(blocks.reduce((n,x)=>n+x[1]-x[0]+1,0)>60000)throw Error('Too many records; select a district, mandal or village (max 60,000 farmers per download).');
   const merged=[];for(const b of blocks){const last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}
-  const sh=sheet_('Farmer_Master'),fb=feedback_(),rows=[];
+  const sh=sheet_('Farmer_Master'),fb=feedbackCached_(),rows=[];
   for(const b of merged)for(const x of sh.getRange(b[0],1,b[1]-b[0]+1,F.length).getDisplayValues()){
     const r=Object.fromEntries(F.map((k,i)=>[k,x[i]])),f=fb[r.key],label=effLabel_(eff_(f))||(approved_(r)?'Already Approved':cat_(r.approval)==='pending'?'Approval in process':'Not Updated');
     rows.push({District:r.d,Mandal:r.m,Village_RSK:r.v,Farmer:r.name,Farmer_ID:r.id,Mobile:pub?maskKeep_(r.phone,4):r.phone,Approval_Status:r.approval,Feedback:label,Updated_ID:pub?'':(f?f.id:''),Completion_Date:f?f.date:'',Remarks:f?(pub?maskText_(f.remarks):f.remarks):'',Updated_on:f?f.time:''});
   }
   return {rows};
-})}
+}
 // JSON API so Index.html can be hosted outside Apps Script (GitHub Pages etc.). Deploy as Web app: Execute as Me, Access: Anyone.
 function doPost(e){
   const API={overview,loginMobile,logoutMobile,resumeSession,reportCatalog,reportCompare,reportDaily,officerData,saveOfficerFeedback,followFarmers,exportFarmers,getActivity,recordVisit,stageFullImport,commitImportServer,cancelImport};
