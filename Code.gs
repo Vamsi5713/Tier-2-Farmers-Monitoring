@@ -1,4 +1,4 @@
-const ADMIN='9515851214';
+const ADMINS=['9515851214','9550698843'];
 const F=['d','m','v','id','name','phone','remarks','approval','bags','enrollment','sourceDate','tier','type','subType','key'];
 const C=['d','m','v','mobile','role'];
 const B=['key','status','id','date','remarks','mobile','time'];
@@ -74,8 +74,8 @@ function secret_(){let s=prop_('TOKEN_SECRET');if(s)return s;return lock_(()=>{P
 function sign_(t){return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(t,secret_()))}
 function newToken_(mobile){const t=mobile+'.'+(Date.now()+216e5);return t+'.'+sign_(t)}
 function session_(token){const p=String(token||'').split('.');return p.length===3&&Number(p[1])>Date.now()&&sign_(p[0]+'.'+p[1])===p[2]?p[0]:null}
-function auth_(token,admin){let mobile=session_(token);if(!mobile)throw Error('Login expired; login again');let isAdmin=mobile===ADMIN,assigned=isAdmin?[]:assigned_(mobile);if(admin&&!isAdmin||!isAdmin&&!assigned.length)throw Error('Access denied');return {mobile,admin:isAdmin,assigned}}
-function loginMobile(mobile){mobile=String(mobile).trim();if(!/^\d{10}$/.test(mobile))throw Error('Number not in contact master');let admin=mobile===ADMIN,assigned=admin?[]:assigned_(mobile);if(!admin&&!assigned.length)throw Error('Number not in contact master');let token=newToken_(mobile);audit_(mobile,'login','');return {token,mobile,admin,assigned,workspace:workspace_(mobile)}}
+function auth_(token,admin){let mobile=session_(token);if(!mobile)throw Error('Login expired; login again');let isAdmin=ADMINS.includes(mobile),assigned=isAdmin?[]:assigned_(mobile);if(admin&&!isAdmin||!isAdmin&&!assigned.length)throw Error('Access denied');return {mobile,admin:isAdmin,assigned}}
+function loginMobile(mobile){mobile=String(mobile).trim();if(!/^\d{10}$/.test(mobile))throw Error('Number not in contact master');let admin=ADMINS.includes(mobile),assigned=admin?[]:assigned_(mobile);if(!admin&&!assigned.length)throw Error('Number not in contact master');let token=newToken_(mobile);audit_(mobile,'login','');return {token,mobile,admin,assigned,workspace:workspace_(mobile)}}
 function logoutMobile(token){}
 function audit_(mobile,action,details){try{sheet_('Activity_Log').appendRow([new Date().toISOString(),mobile,action,details].map(clean_))}catch(e){}}
 function feedback_(){return Object.fromEntries(read_('Farmer_Feedback',B).map(f=>[f.key,{...f,status:stat_(f.status)}]))}
