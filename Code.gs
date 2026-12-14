@@ -133,7 +133,7 @@ function publishSnapshot(){
 function installSnapshotTrigger(){ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='publishSnapshot').forEach(t=>ScriptApp.deleteTrigger(t));ScriptApp.newTrigger('publishSnapshot').timeBased().everyMinutes(30).create()}
 function findRow_(name,h,col,value){let s=sheet_(name),n=s.getLastRow()-1;if(n<1)return null;let hit=s.getRange(2,col,n,1).createTextFinder(value).matchEntireCell(true).matchCase(true).useRegularExpression(false).findNext();if(!hit)return null;let row=hit.getRow(),v=s.getRange(row,1,1,h.length).getDisplayValues()[0];return {row,item:Object.fromEntries(h.map((k,i)=>[k,v[i]]))}}
 function updateOverviewFeedback_(r,old,item){let p=PropertiesService.getScriptProperties();if(p.getProperty('OVERVIEW_DIRTY')!=='0'||p.getProperty('OVERVIEW_V')!=='29')return;try{let v=r.v,s=sheet_('Overview_Areas'),n=s.getLastRow()-1;if(n<1){dirty_();return}let locations=s.getRange(2,1,n,3).getDisplayValues(),i=locations.findIndex(x=>x[0]===r.d&&x[1]===r.m&&x[2]===v);if(i<0){dirty_();return}let vals=s.getRange(i+2,1,1,A.length).getDisplayValues()[0],a=decodeArea_(Object.fromEntries(A.map((k,j)=>[k,vals[j]]))),c0=contrib_(r,old),c1=contrib_(r,item),before=!!(c0.done||c0.process),after=!!(c1.done||c1.process),od=initDate_(old),nd=initDate_(item);for(let k of ['original','done','pending','process','unable','mistake','nonowner','reported_done','reported_excluded','field_target','field_updated','field_nonowner','nonowner_conflict','rej_init','rej_nonowner'])a[k]+=c1[k]-c0[k];let pk=r.approval||'Missing';a.pendApp[pk]=(a.pendApp[pk]||0)+c1.pending-c0.pending;if(a.pendApp[pk]<=0)delete a.pendApp[pk];if(before&&od){a.dates[od]=(a.dates[od]||0)-1;if(a.dates[od]<=0)delete a.dates[od]}if(after&&nd)a.dates[nd]=(a.dates[nd]||0)+1;write_(s,A,[{...a,approval:JSON.stringify(a.approval),dates:JSON.stringify(a.dates),pendApp:JSON.stringify(a.pendApp)}],i+2);patchOv_(a)}catch(e){dirty_()}}
-function officerData(token,d,m,v){const t0=Date.now();ready_();const pub=!token,a=pub?{admin:true,assigned:[]}:auth_(token,false);if(!d||!m)return {rows:[],feedback:{},note:'Select District and Mandal to view farmers; select Village to narrow the list.'};let allowed=new Set(a.assigned.map(loc_)),blocks=areaIndex_().filter(r=>(a.admin||allowed.has(loc_(r)))&&sameDist_(r.d,d)&&norm_(r.m)===norm_(m)&&(!v||norm_(r.v)===norm_(v))).map(r=>[Number(r.start),Number(r.end)]),count=blocks.reduce((n,b)=>n+b[1]-b[0]+1,0);if(count>15000)return {rows:[],feedback:{},note:'Select a village to view this large mandal.'};let merged=[];for(let b of blocks){let last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}let rows=[],all=feedbackCached_(),fb={};for(let b of merged){for(let x of farmerBlock_(b[0],b[1])){let r=Object.fromEntries(F.map((k,i)=>[k,x[i]])),f=all[r.key];if(!sameDist_(r.d,d)||norm_(r.m)!==norm_(m)||(v&&norm_(r.v)!==norm_(v))||(!a.admin&&!allowed.has(loc_(r))))continue;if(pub){let key='public:'+rows.length;rows.push({d:r.d,m:r.m,v:r.v,name:r.name,id:r.id,approval:r.approval,key});if(f)fb[key]={status:f.status,remarks:maskText_(f.remarks)};}else{rows.push(r);if(f)fb[r.key]=f;}}}console.log('officerData '+rows.length+' rows in '+(Date.now()-t0)+' ms');return {rows,feedback:fb}}
+function officerData(token,d,m,v){const t0=Date.now();ready_();const pub=!token,a=pub?{admin:true,assigned:[]}:auth_(token,false);if(!d||!m)return {rows:[],feedback:{},note:'Select District and Mandal to view farmers; select Village to narrow the list.'};let allowed=new Set(a.assigned.map(loc_)),blocks=areaIndex_().filter(r=>(a.admin||allowed.has(loc_(r)))&&sameDist_(r.d,d)&&norm_(r.m)===norm_(m)&&(!v||norm_(r.v)===norm_(v))).map(r=>[Number(r.start),Number(r.end)]),count=blocks.reduce((n,b)=>n+b[1]-b[0]+1,0);if(count>15000)return {rows:[],feedback:{},note:'Select a village to view this large mandal.'};let merged=[];for(let b of blocks){let last=merged[merged.length-1];if(last&&last[1]+1===b[0])last[1]=b[1];else merged.push(b)}let rows=[],all=feedbackCached_(),fb={};for(let b of merged){for(let x of farmerBlock_(b[0],b[1])){let r=Object.fromEntries(F.map((k,i)=>[k,x[i]])),f=all[r.key];if(!sameDist_(r.d,d)||norm_(r.m)!==norm_(m)||(v&&norm_(r.v)!==norm_(v))||(!a.admin&&!allowed.has(loc_(r))))continue;if(pub){let key='public:'+rows.length;rows.push({d:r.d,m:r.m,v:r.v,name:r.name,id:r.id,approval:r.approval,orig:officialOriginal_(r),key});if(f)fb[key]={status:f.status,remarks:maskText_(f.remarks)};}else{rows.push(r);if(f)fb[r.key]=f;}}}console.log('officerData '+rows.length+' rows in '+(Date.now()-t0)+' ms');return {rows,feedback:fb}}
 function saveOfficerFeedback(token,key,f){ready_();let a=auth_(token,false),r=findRow_('Farmer_Master',F,F.indexOf('key')+1,key)?.item;if(!r||!a.admin&&!a.assigned.some(c=>loc_(c)===loc_(r)))throw Error('Record not in assigned area');return lock_(()=>{PROPS_=null;r=findRow_('Farmer_Master',F,F.indexOf('key')+1,key)?.item;if(!r)throw Error('Record changed; reload the list');if(approved_(r))throw Error('Already approved in source data; no field update required.');if(cat_(r.approval)==='pending')throw Error('Approval already in process; no field update required.');if(![INIT,NONOWNER].includes(f.status))throw Error('Select a feedback status');if(f.status===NONOWNER&&!String(f.remarks||'').trim())throw Error('Please add a remark for Non-Land Owner Farmer');let fid=f.status===INIT?String(f.id||'').trim():'';if(fid&&!/^\d{11}$/.test(fid))throw Error('Enter a valid 11 digit Farmer ID');let item={key,status:f.status,id:fid,date:fid&&/^\d{4}-\d{2}-\d{2}$/.test(f.date||'')?f.date:'',remarks:String(f.remarks||'').slice(0,2000),mobile:a.mobile,time:new Date().toISOString()};let s=sheet_('Farmer_Feedback'),found=findRow_('Farmer_Feedback',B,1,key);write_(s,B,[item],found?found.row:s.getLastRow()+1);append_('Feedback_History',B,[item]);updateOverviewFeedback_(r,found?.item,item);SpreadsheetApp.flush();noteFeedback_(item);setProp_('FBVER',String(Date.now()));audit_(a.mobile,'feedback',key);return item})}
 // Abandoned previews leave Stage_* sheets and every import leaves a Backup_* sheet; Google Sheets stops at 10 million cells, which would break a later 15-day upload.
 function dropStages_(){const ss=ss_(),p=PropertiesService.getScriptProperties();ss.getSheets().forEach(s=>{const n=s.getName();if(!/^Stage_/.test(n))return;let v=p.getProperty('stage:'+n.slice(6)),t=0;try{t=JSON.parse(v||'{}').t||0}catch(e){}if(!v||Date.now()-t>72e5){try{ss.deleteSheet(s)}catch(e){}p.deleteProperty('stage:'+n.slice(6))}})}
@@ -258,8 +258,9 @@ function followFarmers(token,status,d,m,v,q,page,size,sel,sk,sd){
       if(nv&&norm_(vv)!==nv)continue;
       if(!selOk(x[0],x[1],vv))continue;
       if(nq&&!norm_(pub?x[4]+x[3]+maskKeep_(x[5],4)+vv:x[4]+x[3]+x[5]+vv).includes(nq))continue;
-      out.push(pub?{d:x[0],m:x[1],v:vv,name:x[4],id:x[3],phone:maskKeep_(x[5],4),approval:x[7],status:st||'Not updated',fid:'',remarks:f?maskText_(f.remarks):'',time:f?f.time:'',by:maskKeep_(f?f.mobile:'',4)}
-        :{d:x[0],m:x[1],v:vv,name:x[4],id:x[3],phone:x[5],approval:x[7],status:st||'Not updated',fid:f?f.id:'',remarks:f?f.remarks:'',time:f?f.time:'',by:f?f.mobile:''});
+      const orig=officialOriginal_({id:x[3],remarks:x[6]});
+      out.push(pub?{orig,d:x[0],m:x[1],v:vv,name:x[4],id:x[3],phone:maskKeep_(x[5],4),approval:x[7],status:st||'Not updated',fid:'',remarks:f?maskText_(f.remarks):'',time:f?f.time:'',by:maskKeep_(f?f.mobile:'',4)}
+        :{orig,d:x[0],m:x[1],v:vv,name:x[4],id:x[3],phone:x[5],approval:x[7],status:st||'Not updated',fid:f?f.id:'',remarks:f?f.remarks:'',time:f?f.time:'',by:f?f.mobile:''});
     }
   }
   const SK=['d','m','v','name','id','phone','approval','status','fid','remarks','time'];
@@ -285,7 +286,7 @@ function exportFarmers(token,d,m,v,sel){
 }
 // JSON API so Index.html can be hosted outside Apps Script (GitHub Pages etc.). Deploy as Web app: Execute as Me, Access: Anyone.
 function doPost(e){
-  const API={overview,loginMobile,logoutMobile,resumeSession,reportCatalog,reportCompare,reportDaily,officerData,saveOfficerFeedback,followFarmers,exportFarmers,getActivity,recordVisit,stageFullImport,commitImportServer,cancelImport};
+  const API={overview,loginMobile,logoutMobile,resumeSession,reportCatalog,reportCompare,reportDaily,officerData,saveOfficerFeedback,followFarmers,exportFarmers,getActivity,recordVisit,stageFullImport,commitImportServer,cancelImport,getInitiated,importInitiated};
   let out;
   try{
     const req=JSON.parse(e.postData.contents);
@@ -326,3 +327,27 @@ function diagRebuild(){const t=Date.now();rebuildOverview_();Logger.log('Overvie
 function freeSpace(){lock_(()=>{const ss=ss_(),size=()=>ss.getSheets().reduce((n,s)=>n+s.getMaxRows()*s.getMaxColumns(),0),report=t=>{Logger.log(t+': '+size()+' cells');ss.getSheets().forEach(s=>Logger.log('  '+s.getName()+' = '+s.getMaxRows()*s.getMaxColumns()+' cells ('+s.getMaxRows()+' rows x '+s.getMaxColumns()+' cols, data rows '+s.getLastRow()+')'))};
 Logger.log(ss.getUrl());report('Before');ss.getSheets().filter(s=>/^Stage_/.test(s.getName())).forEach(s=>{PropertiesService.getScriptProperties().deleteProperty('stage:'+s.getName().slice(6));ss.deleteSheet(s)});pruneBackups_(1);
 ss.getSheets().forEach(s=>{const keep=Math.max(s.getLastRow(),s.getFrozenRows()+1)+100,max=s.getMaxRows();if(max>keep)s.deleteRows(keep+1,max-keep);const used=Math.max(1,s.getLastColumn(),(HEAD[s.getName()]||[]).length),cols=s.getMaxColumns();if(cols>used)s.deleteColumns(used+1,cols-used)});SpreadsheetApp.flush();report('After')})}
+
+// ---- ID Initiated tracking (additive). Stores village-level counts only; no farmer names, IDs or mobiles. ----
+const IH=['d','m','v','approved','pending','rejected','notEnrolled'];
+function getInitiated(){
+  const s=ss_().getSheetByName('ID_Initiated'),meta=JSON.parse(PropertiesService.getScriptProperties().getProperty('INIT_META')||'null');
+  if(!s||s.getLastRow()<2)return {rows:[],meta:null};
+  return {rows:s.getRange(2,1,s.getLastRow()-1,IH.length).getDisplayValues().map(r=>r.map((x,i)=>i<3?x:Number(x))),meta};
+}
+// Each upload REPLACES the earlier tracking data. Farmer_Master and feedback sheets are not touched.
+function importInitiated(token,rows,file,asOn){
+  const a=auth_(token,true);
+  if(!Array.isArray(rows)||!rows.length||rows.length>20000||rows.some(r=>!Array.isArray(r)||r.length!==IH.length||r.slice(3).some(n=>!Number.isInteger(n)||n<0)))throw Error('Invalid ID Initiated data');
+  return lock_(()=>{
+    const ss=ss_();let s=ss.getSheetByName('ID_Initiated');
+    if(!s){s=ss.insertSheet('ID_Initiated');trimCols_(s,IH.length)}
+    s.clearContents();
+    write_(s,IH,[IH,...rows].map(r=>Object.fromEntries(IH.map((k,i)=>[k,r[i]]))),1);
+    s.setFrozenRows(1);
+    const total=rows.reduce((t,r)=>t+r[3]+r[4]+r[5]+r[6],0),meta={time:new Date().toISOString(),file:String(file||'').slice(0,150),total,asOn:Number.isFinite(Date.parse(asOn))?new Date(asOn).toISOString():''};
+    PropertiesService.getScriptProperties().setProperty('INIT_META',JSON.stringify(meta));
+    SpreadsheetApp.flush();audit_(a.mobile,'import','id-initiated: '+total);
+    return meta;
+  });
+}
