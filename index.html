@@ -384,25 +384,34 @@ kvPurge();try{localStorage.removeItem('ov19')}catch(_){}
 (function autoRefresh(){setTimeout(()=>{if(!busy&&!document.hidden&&!edit.open&&!login.open&&!statusDlg.open&&!farmerLoading)refreshAll(true);autoRefresh()},900000+Math.random()*300000)})();
 
 // ===== Farmer ID Initiated tracking =====
-const INI_COL=[['t','Marked as Initiated','#2b5d8a'],['o','Original ID initiated','#1f7a5c'],['s','Marked, not enrolled yet','#d9622b'],['a','Approved'],['p','Approval pending'],['r','Rejected']];
+const INI_COL=[['g','Target · FR ID Pending (Reported)','#d9622b'],['t','Marked as Initiated','#2b5d8a'],['o','Original ID initiated','#1f7a5c'],['s','Marked, not enrolled yet','#d9622b'],['a','Approved'],['p','Approval pending'],['r','Rejected']];
 let iniData=[],iniMeta=null,iniSort='t',iniMode=1,iniPath=[],iniList=[],iniAt=0,iniErr='';
 async function loadInit(force){if(!force&&Date.now()-iniAt<OV_TTL){drawInit();return}try{const o=await rpc('getInitiated');iniData=o.rows;iniMeta=o.meta;iniAt=Date.now();iniErr=''}catch(e){iniErr='Could not load tracking data: '+e.message}drawInit()}
-function iniSum(rows){const x={t:0,o:0,s:0,a:0,p:0,r:0};for(const r of rows){x.a+=r[3];x.p+=r[4];x.r+=r[5];x.s+=r[6]}x.o=x.a+x.p+x.r;x.t=x.o+x.s;return x}
+function iniSum(rows){const x={g:0,t:0,o:0,s:0,a:0,p:0,r:0};for(const r of rows){x.g+=r[7]||0;x.a+=r[3];x.p+=r[4];x.r+=r[5];x.s+=r[6]}x.o=x.a+x.p+x.r;x.t=x.o+x.s;return x}
 // Officers see only their assigned villages.
 function iniVisible(){if(!restricted())return iniData;const k=r=>[r.d,r.m,r.v].map(norm).join('|'),ok=new Set(session.assigned.map(k));return iniData.filter(r=>ok.has(k({d:r[0],m:r[1],v:r[2]})))}
+// Adds the live target (FR ID Pending, Reported) from the dashboard data to each village: [d,m,v,a,p,r,s,target].
+// Villages that have a target but nothing initiated are included too, so no village is left out.
+function iniRowsWithTarget(){
+  const nd=d=>{const x=norm(d);return x==='ysrkadapa'?'ysr':x},map=new Map(),dn=new Map(),mn=new Map();
+  const get=(d,m,v)=>{const kd=nd(d),km=kd+'|'+norm(m),k=km+'|'+norm(v);if(!dn.has(kd))dn.set(kd,d);if(!mn.has(km))mn.set(km,m);if(!map.has(k))map.set(k,[dn.get(kd),mn.get(km),v,0,0,0,0,0]);return map.get(k)};
+  for(const a of areas){const x=get(a.d,a.m,a.v);x[7]+=stats([a]).pend}
+  for(const r of iniVisible()){const x=get(r[0],r[1],r[2]);for(let i=3;i<7;i++)x[i]+=r[i]}
+  return [...map.values()];
+}
 function drawInit(){
   $('initSec').hidden=farmerOpen;
-  const data=iniVisible();if(!data.some(r=>iniPath.every((p,i)=>r[i]===p)))iniPath=[];
+  const data=iniRowsWithTarget();if(!data.some(r=>iniPath.every((p,i)=>r[i]===p)))iniPath=[];
   const scope=iniMode===2?data:data.filter(r=>iniPath.every((p,i)=>r[i]===p)),T=iniSum(scope),lv=iniMode===2?1:iniPath.length,g=new Map();
   for(const r of scope){const k=JSON.stringify(r.slice(0,lv+1));if(!g.has(k))g.set(k,[]);g.get(k).push(r)}
   iniList=[...g.values()].map(a=>({key:a[0].slice(0,lv+1),name:a[0][lv],...iniSum(a)})).sort((a,b)=>b[iniSort]-a[iniSort]||a.name.localeCompare(b.name));
   $('iniAsof').textContent=iniErr||(iniMeta?'':'No file uploaded yet');$('iniTime').hidden=!iniMeta;$('iniTime').textContent=iniMeta?iniTimeText()+'. Field updates made after this report are not counted here, so these numbers can differ from the live dashboard.':'';
-  $('iniKpis').innerHTML=INI_COL.slice(0,3).map(([k,n,c])=>`<div class="kpi" role="button" tabindex="0" style="--c:${c};cursor:pointer${iniSort===k?';outline:2px solid '+c:''}" onclick="iniBy('${k}')" onkeydown="if(event.key==='Enter')iniBy('${k}')"><span>${n}</span><b>${fmt(T[k])}</b><small>${k==='t'?'Original + not enrolled':pc(T[k],T.t).toFixed(1)+'% of marked'}</small></div>`).join('');
+  $('iniKpis').innerHTML=INI_COL.slice(1,4).map(([k,n,c])=>`<div class="kpi" role="button" tabindex="0" style="--c:${c};cursor:pointer${iniSort===k?';outline:2px solid '+c:''}" onclick="iniBy('${k}')" onkeydown="if(event.key==='Enter')iniBy('${k}')"><span>${n}</span><b>${fmt(T[k])}</b><small>${k==='t'?'Original + not enrolled':pc(T[k],T.t).toFixed(1)+'% of marked'}</small></div>`).join('');
   $('iniT1').classList.toggle('on',iniMode===1);$('iniT2').classList.toggle('on',iniMode===2);
   $('iniNav').innerHTML=iniMode===1?['All',...iniPath].map((p,i)=>`<button onclick="iniUp(${i})">${esc(p)}</button>`).join('<span>›</span>'):'<span class="sub">All mandals, highest to lowest. Click a mandal to see its villages.</span>';
   $('iniHead').innerHTML=`<tr><th>#</th><th>${['District','Mandal','Village / RSK'][lv]}</th>${INI_COL.map(([k,n])=>`<th style="cursor:pointer" onclick="iniBy('${k}')">${n}${iniSort===k?' ▼':''}</th>`).join('')}</tr>`;
-  const cells=x=>INI_COL.map(([k])=>`<td>${fmt(x[k])}</td>`).join('');
-  $('iniRows').innerHTML=iniList.map((x,i)=>`<tr><td>${i+1}</td><td>${lv<2?`<button class="link" onclick="iniOpen(${i})">${esc(x.name)} ›</button>`:esc(x.name)}${iniMode===2?`<div class="sub">${esc(x.key[0])}</div>`:''}</td>${cells(x)}</tr>`).join('')||'<tr><td colspan="8"><div class="empty">No data.</div></td></tr>';
+  const cells=x=>INI_COL.map(([k])=>`<td>${k==='g'&&!areas.length?'—':fmt(x[k])}</td>`).join('');
+  $('iniRows').innerHTML=iniList.map((x,i)=>`<tr><td>${i+1}</td><td>${lv<2?`<button class="link" onclick="iniOpen(${i})">${esc(x.name)} ›</button>`:esc(x.name)}${iniMode===2?`<div class="sub">${esc(x.key[0])}</div>`:''}</td>${cells(x)}</tr>`).join('')||'<tr><td colspan="9"><div class="empty">No data.</div></td></tr>';
   $('iniFoot').innerHTML=iniList.length?`<tr><td></td><td>Total (${fmt(iniList.length)})</td>${cells(T)}</tr>`:'';
 }
 const iniWhen=t=>new Date(t).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'})+' IST';
